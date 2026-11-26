@@ -39,3 +39,37 @@ void *pvalloc(size_t n) {
     if (posix_memalign(&p, ps, sz ? sz : ps) != 0) return NULL;
     return p;
 }
+
+/* C++ thread_local destructors. glibc keeps a per-thread list and runs it at
+ * thread exit; musl has no equivalent, so keep the list here and drain it from
+ * a pthread key destructor. dso_handle is ignored: nothing here is dlclose()d.
+ * Like glibc, destructors run in reverse order of registration. The main
+ * thread's list is not run at exit(), which only skips frees at process end. */
+#include <pthread.h>
+
+struct tls_dtor { void (*fn)(void *); void *obj; struct tls_dtor *next; };
+static __thread struct tls_dtor *tls_dtors;
+static pthread_key_t  tls_dtor_key;
+static pthread_once_t tls_dtor_once = PTHREAD_ONCE_INIT;
+
+static void run_tls_dtors(void *unused) {
+    (void)unused;
+    struct tls_dtor *d;
+    while ((d = tls_dtors) != NULL) {   /* a destructor may register more */
+        tls_dtors = d->next;
+        d->fn(d->obj);
+        free(d);
+    }
+}
+static void tls_dtor_key_init(void) { pthread_key_create(&tls_dtor_key, run_tls_dtors); }
+
+int __cxa_thread_atexit_impl(void (*fn)(void *), void *obj, void *dso_handle) {
+    (void)dso_handle;
+    struct tls_dtor *d = malloc(sizeof *d);
+    if (!d) return -1;
+    pthread_once(&tls_dtor_once, tls_dtor_key_init);
+    d->fn = fn; d->obj = obj; d->next = tls_dtors;
+    tls_dtors = d;
+    pthread_setspecific(tls_dtor_key, (void *)1);  /* non-NULL so the key destructor fires */
+    return 0;
+}

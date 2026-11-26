@@ -84,10 +84,15 @@ fi
 # never reached (FINDINGS.md), and the verify step below is the safety net if a
 # future release changes that.
 say "applying the binary patches"
-# Build into a temp file and rename at the end: overwriting agy.bin in place
-# fails with ETXTBSY if a copy is still running.
-NEW="$HERE/.agy.bin.new.$$"
-trap 'rm -rf "$tmp" "$NEW"' EXIT
+# Build the binary and its shim side by side in a staging directory, and move
+# them into place only once the result has been proven to run: overwriting
+# agy.bin in place fails with ETXTBSY if a copy is still running, and building
+# the shim straight into lib/ would break the installed agy if the new build
+# then failed. The staging directory is inside $HERE so the moves are renames.
+STAGE="$HERE/.agy.stage.$$"
+NEW="$STAGE/agy.bin"
+trap 'rm -rf "$tmp" "$STAGE"' EXIT
+mkdir -p "$STAGE/lib"
 cp "$tmp/antigravity" "$NEW"
 chmod +x "$NEW"
 
@@ -108,11 +113,12 @@ patchelf --replace-needed libc.so.6 libc.musl-aarch64.so.1 "$NEW"
 patchelf --set-rpath '$ORIGIN/lib' "$NEW"
 
 # --- shim --------------------------------------------------------------------
-# Ten glibc-only symbols musl does not provide. Built against the musl loader,
-# not bionic: a normal build links to bionic and dies on __register_atfork.
+# Eleven glibc-only symbols musl does not provide. Built against the musl
+# loader, not bionic: a normal build links to bionic and dies on
+# __register_atfork. -fno-emulated-tls because Termux's clang targets Android,
+# which defaults to emutls, and musl has no __emutls_get_address.
 say "building the compatibility shim"
-mkdir -p "$LIBDIR"
-cc -shared -fPIC -O2 -nostdlib -o "$LIBDIR/libagyshim.so" "$HERE/shim.c" "$LOADER" \
+cc -shared -fPIC -O2 -fno-emulated-tls -nostdlib -o "$STAGE/lib/libagyshim.so" "$HERE/shim.c" "$LOADER" \
   || die "could not build the shim"
 patchelf --add-needed libagyshim.so "$NEW"
 
@@ -123,14 +129,15 @@ patchelf --add-needed libagyshim.so "$NEW"
 #
 # $NEW is run directly rather than through the agy wrapper: the wrapper would
 # test whatever agy.bin is right now, which is the binary being replaced. No
-# LD_LIBRARY_PATH: the rpath set above has to be enough, and this proves it.
+# LD_LIBRARY_PATH: the rpath set above has to be enough, and this proves it --
+# $ORIGIN/lib is $STAGE/lib here, so it is the new shim that gets tested.
 say "checking that the patched binary runs"
 v="$(env -u LD_PRELOAD "$NEW" --version 2>&1 || true)"
 case "$v" in
   *[0-9].[0-9]*) ;;
   *) die "the patched binary did not report a version (said: ${v:-nothing})
 
-  agy.bin was left exactly as it was; nothing has been replaced.
+  agy.bin and lib/libagyshim.so were left exactly as they were.
 
   Please open an issue with the output above and your Android version:
     https://github.com/Aarstad/agy-termux-musl/issues
@@ -139,6 +146,10 @@ case "$v" in
 esac
 
 # --- install -----------------------------------------------------------------
+# Shim first: a new shim only adds symbols, so the old agy.bin still runs
+# against it if the second move fails.
+mkdir -p "$LIBDIR"
+mv -f "$STAGE/lib/libagyshim.so" "$LIBDIR/libagyshim.so" || die "could not install the shim"
 mv -f "$NEW" "$HERE/agy.bin" || die "could not install agy.bin (is a copy running?)"
 say "installed: agy $v"
 
@@ -151,7 +162,7 @@ if [ -f "$HERE/termux-http-proxy.c" ]; then
   rm -f "$HERE/dns-proxy" # Its name before the rename
 fi
 
-rm -rf "$tmp"; trap - EXIT
+rm -rf "$tmp" "$STAGE"; trap - EXIT
 
 echo
 echo "  run it with:   $HERE/agy"
