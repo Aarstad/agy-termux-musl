@@ -149,19 +149,26 @@ How the upstream threads relate, and where this repo's findings were posted:
 ```
 TCMalloc abort on 39-bit VA kernels
 ├── #9   Android proot-distro / Chromebook reports (1.0.0)
-│    └── this repo's comment: 1.2.x is clear, the Termux crash was faccessat2
+│    ├── this repo's comment: 1.2.x is clear, the Termux crash was faccessat2
+│    └── this repo's comment: CLI still clear on 1.5.18; Android needs the fixes below
 ├── #64  the umbrella issue; maintainer: 1.0.4 "default built with malloc"
 │    ├── #267  1.0.4 confirmed on a 39-bit Odroid M2 (closed)
 │    ├── agy_acp_server still aborts (separate build, still open)
-│    └── this repo's comment: yes, the 1.0.4 fix held through 1.2.8
-└── musl loader crashes, independent of the allocator
+│    ├── this repo's comment: yes, the 1.0.4 fix held through 1.2.8
+│    └── this repo's comment: CLI clear on 1.5.18, ACP server reports not resolved
+└── crashes on Android and under musl, independent of the allocator
      ├── #1075  load-bias heuristic in google_find_phdr
-     └── #1079  TPIDR_EL0 - 0x260 assumes a glibc thread layout
+     ├── #1079  TPIDR_EL0 - 0x260 assumes a glibc thread layout
+     │    └── this repo's correction: three copies, re-encoded in 1.5.x
+     ├── #1104  faccessat2 killed by Android's seccomp filter (SIGSYS)
+     ├── #1102  embedded ripgrep/webm_encoder request Google's internal loader
+     └── #1911  the official linux_arm64_musl build dies on set_robust_list
 ```
 
-- [#9](https://github.com/google-antigravity/antigravity-cli/issues/9) — [comment](https://github.com/google-antigravity/antigravity-cli/issues/9#issuecomment-5814495225)
-- [#64](https://github.com/google-antigravity/antigravity-cli/issues/64) — [comment](https://github.com/google-antigravity/antigravity-cli/issues/64#issuecomment-5814571946)
-- [#267](https://github.com/google-antigravity/antigravity-cli/issues/267), [#1075](https://github.com/google-antigravity/antigravity-cli/issues/1075), [#1079](https://github.com/google-antigravity/antigravity-cli/issues/1079)
+- [#9](https://github.com/google-antigravity/antigravity-cli/issues/9) — comments [1](https://github.com/google-antigravity/antigravity-cli/issues/9#issuecomment-5814495225), [2](https://github.com/google-antigravity/antigravity-cli/issues/9#issuecomment-7192428706)
+- [#64](https://github.com/google-antigravity/antigravity-cli/issues/64) — comments [1](https://github.com/google-antigravity/antigravity-cli/issues/64#issuecomment-5814571946), [2](https://github.com/google-antigravity/antigravity-cli/issues/64#issuecomment-7192430133)
+- [#1079](https://github.com/google-antigravity/antigravity-cli/issues/1079) — [correction](https://github.com/google-antigravity/antigravity-cli/issues/1079#issuecomment-7192429426)
+- [#267](https://github.com/google-antigravity/antigravity-cli/issues/267), [#1075](https://github.com/google-antigravity/antigravity-cli/issues/1075), [#1102](https://github.com/google-antigravity/antigravity-cli/issues/1102), [#1104](https://github.com/google-antigravity/antigravity-cli/issues/1104), [#1911](https://github.com/google-antigravity/antigravity-cli/issues/1911)
 
 ## License
 
