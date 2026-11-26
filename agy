@@ -10,6 +10,8 @@
 #   AGY_ALLOW_UPDATE=1  let agy's background auto-updater run (off by default)
 #   AGY_ENV_PASS="A B"  also pass these environment variables to agy
 #   AGY_ENV_ALL=1    pass the whole environment (no allowlist)
+#   ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP=false  use agy's bundled ripgrep (it
+#                    cannot start on Termux; the default uses rg from $PATH)
 #
 # Not "#!/usr/bin/env bash": Android has no /usr/bin/env.
 set -euo pipefail
@@ -85,6 +87,13 @@ fi
 if [ -z "${AGY_ALLOW_UPDATE:-}" ]; then
   export AGY_CLI_DISABLE_AUTO_UPDATE="${AGY_CLI_DISABLE_AUTO_UPDATE:-true}"
 fi
+
+# agy extracts a bundled ripgrep and runs it for code search and @ completion,
+# but that copy asks for Google's internal loader (/usr/grte/v5/...), so it
+# cannot start here and agy falls back to grep or a Go directory walk. With
+# this (agy 1.5.5+) it skips the bundled copy and uses rg from $PATH
+# (pkg install ripgrep), or its built-in search if there is none.
+export ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP="${ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP:-true}"
 
 # The proxy can require a token (--auth-file): Android's loopback is reachable by every
 # app on the device, so without one any app could use it as an open relay. The token

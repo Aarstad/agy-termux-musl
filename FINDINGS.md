@@ -518,6 +518,13 @@ copy rather than reusing it.
 Print mode (`-p`) did not expose `grep_search` in the tests here, and nothing
 extracted ripgrep there. Testing this needs an interactive session.
 
+1.5.18 behaves the same: typing `@needle` in an interactive session (driven
+through tmux) extracts `rg_embedded-bfcfc41a71a749d4`, fails to start it, and
+falls back. 1.5.5 added `ANTIGRAVITY_DISABLE_EMBEDDED_RIPGREP=true`, which
+skips the bundled copy; with it set, the same keystrokes log
+`ripgrep resolved to /data/data/com.termux/files/usr/bin/rg ($PATH)` and
+nothing is extracted. The `agy` wrapper now sets it unless it is already set.
+
 **webm_encoder** (~15.8MB; its section headers come first in the file, so
 sizing it from `e_shoff` gives far too small a number): a Go program,
 `//third_party/jetski/cortex/utils/mcp/encoder:webm_encoder`, built with
