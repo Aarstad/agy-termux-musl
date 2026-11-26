@@ -420,39 +420,72 @@ offsets from `strace -k` disassembles fine and some symbol names survive.
 
 ## Patch sites across releases
 
-All three bugs survive every release so far with byte-identical encodings;
-only the addresses move. `patch.py --dry-run` on Google's stock binaries
-(addresses are virtual; in the main text segment they equal file offsets):
+All three bugs survive every release so far. Through 1.2.10 the encodings are
+byte-identical and only the addresses move; 1.5.18 changes how the TCB read is
+encoded (below). `patch.py --dry-run` on Google's stock binaries (addresses
+are virtual; in the main text segment they equal file offsets):
 
-| Site | 1.2.7 | 1.2.8 | 1.2.9 | 1.2.10 |
-|---|---|---|---|---|
-| load-bias `csel` ×5 (#1075) | `0x94e27e0`…`0x94e2880` | `0x9072e00`…`0x9072ea0` | `0x90bfca0`…`0x90bfd40` | `0x9147d80`…`0x9147e20` |
-| TCB read (#1079) | `0x94e3538` | `0x9073b58` | `0x90c09f8` | `0x9148ad8` |
-| `faccessat2` | — | `0x653b004` | `0x6569064` | `0x65b5024` |
+| Site | 1.2.7 | 1.2.8 | 1.2.9 | 1.2.10 | 1.5.18 |
+|---|---|---|---|---|---|
+| load-bias `csel` ×5 (#1075) | `0x94e27e0`…`0x94e2880` | `0x9072e00`…`0x9072ea0` | `0x90bfca0`…`0x90bfd40` | `0x9147d80`…`0x9147e20` | `0xb253d00`…`0xb253da0` |
+| TCB read ×3 (#1079) | `0x94e3538`, `0x94e3614`, `0x94e36f4` | `0x9073b58`, `0x9073c34`, `0x9073d14` | `0x90c09f8`, `0x90c0ad4`, `0x90c0bb4` | `0x9148ad8`, `0x9148bb4`, `0x9148c94` | `0xb254a6c`, `0xb254b48`, `0xb254c28` |
+| `faccessat2` | `0x68260c4` | `0x653b004` | `0x6569064` | `0x65b5024` | `0x75b2fd4` |
 
-### Two embedded helper executables, since at least 1.2.7
+### Two of the three TCB reads went unpatched until 1.5.18
 
-The binary carries two more aarch64 ELFs as data in its RW segment, and both
+agy has three copies of the read, all in `google_find_phdr`'s neighbourhood and
+each followed by a `cbz` on the loaded value. In 1.2.10:
+
+    9148ad0: mrs x9, TPIDR_EL0;  sub x8, x9, #0x260;  ldr x8, [x8];  cbz x8, …
+    9148bac: mrs x8, TPIDR_EL0;  sub x9, x8, #0x260;  ldr x9, [x9];  cbz x9, …
+    9148c8c: mrs x8, TPIDR_EL0;  sub x9, x8, #0x260;  ldr x9, [x9];  cbz x9, …
+
+`patch.py` used to match the first form's exact words, so only the first copy
+was patched; the other two use the opposite registers. Every 1.2.x install
+made before this was found carries two live `[tp - 0x260]` loads. None of the
+runs here hit them, but the original crash depended on where the thread
+pointer landed, so a clean run proves nothing either way. Re-running
+`./install.sh --from-binary agy.bin` (or `patch.py agy.bin`) patches the two
+in place.
+
+1.5.18 then compiles the same read in two steps, and the old matcher found
+none of the copies:
+
+    b254a64: mrs x8, TPIDR_EL0;  sub x9, x8, #0x1, lsl #12;  ldr x8, [x9, #0xda0];  cbz x8, …
+
+`0x1000 - 0xda0 = 0x260`, the same slot. `patch.py` now decodes
+`mrs Xt; sub Xb, Xt, #imm; ldr Xd, [Xb, #off]; cbz Xd` with any registers and
+patches it when `imm - off == 0x260`. That finds all three copies in agy on
+every release, plus ripgrep's one: 16 sites on 1.2.x, 15 on 1.5.18.
+
+### Embedded helper executables: two in 1.2.x, one in 1.5.18
+
+The binary carries more aarch64 ELFs as data in its RW segment, and they
 inherit bugs from the list above. Their offsets in the outer file:
 
-| Embedded ELF | 1.2.8 | 1.2.9 | 1.2.10 |
-|---|---|---|---|
-| ripgrep | `0xaf19479` | `0xaf8b4b8` | `0xb089ae0` |
-| webm_encoder | `0xb5043d9` | `0xb576418` | `0xb674a40` |
+| Embedded ELF | 1.2.7 | 1.2.8 | 1.2.9 | 1.2.10 | 1.5.18 |
+|---|---|---|---|---|---|
+| ripgrep | `0xb5dedaa` | `0xaf19479` | `0xaf8b4b8` | `0xb089ae0` | `0xdce7bd0` |
+| webm_encoder | `0xbbc9d0a` | `0xb5043d9` | `0xb576418` | `0xb674a40` | — |
+
+1.5.18 no longer embeds webm_encoder: the string does not occur anywhere in the
+binary.
 
 In 1.2.8 both start at odd offsets. `patch.py` used to scan the outer segments
 and require 4-byte alignment relative to them, so it missed both images there
 and patched 7 sites. In 1.2.9 and 1.2.10 the offsets happen to be aligned, so it
 found 14 by accident. It now reads each embedded ELF's own program headers and
-scans only their `PF_X` segments (see below). On every release so far that gives
-14 sites: 7 in agy, 6 in ripgrep, 1 in webm_encoder. **An install of 1.2.8 made
+scans only their `PF_X` segments (see below). With the TCB matcher fixed (above)
+every 1.2.x release has 16 sites: 9 in agy, 6 in ripgrep, 1 in webm_encoder.
+1.5.18 has 15: 9 in agy, 6 in ripgrep. **An install of 1.2.8 made
 with the old `patch.py` has unpatched copies of both helpers.** agy does not
 start them on that release, and they could not run anyway (see the loader below).
 
 **ripgrep** (~6.2MB): a Google build of `third_party/rust/ripgrep/v14`, linked
 against the same TCMalloc/Abseil code. It has its own copies of the five
 load-bias `csel`s and the TCB read, at image vaddrs `0x3bad40`…`0x3bade0` and
-`0x3bba98` in 1.2.8/1.2.9, and `0x3bad60`…`0x3bae00` and `0x3bbab8` in 1.2.10.
+`0x3bba98` in 1.2.7/1.2.8/1.2.9, `0x3bad60`…`0x3bae00` and `0x3bbab8` in 1.2.10,
+and `0x3c5c40`…`0x3c5ce0` and `0x3c69ac` in 1.5.18 (still `ripgrep/v14`).
 agy uses it for the model's search tools. The system prompt tells the model to
 prefer `grep_search` and `find_by_name` over shell commands, and those run on
 ripgrep (`cortex/handlers/grep_handler.go`,
@@ -513,14 +546,38 @@ and the same would happen on any standard glibc distribution.
 and those of each embedded ELF, found by `\x7fELF` plus a header sanity check
 (ELF64, little-endian, `EM_AARCH64`, `ET_EXEC`/`ET_DYN`, program headers in
 bounds). The embedded images live in the outer binary's RW segment, so a
-`PF_X` filter on the outer headers alone would skip 7 of the 14 sites.
+`PF_X` filter on the outer headers alone would skip 7 of the 16 sites on 1.2.x.
 Checking alignment per image also fixes the 1.2.8 miss.
 
 ### 1.2.10 runs
 
-1.2.10, patched at all 14 sites and installed into a scratch copy of the
-installer, passes `--version`, `--help`, `agy models` (login and network), and
-a print-mode (`-p`) task that uses tools.
+1.2.10, patched at the 14 sites the patcher found then and installed into a
+scratch copy of the installer, passes `--version`, `--help`, `agy models`
+(login and network), and a print-mode (`-p`) task that uses tools.
+
+### 1.5.18 runs
+
+1.5.18, patched at all 15 sites, passes `--version`, `agy models`, and
+print-mode tasks that run shell commands (Gemini 3.8 Flash and Gemini 4
+Hydrogen). `strace -f -e trace=mmap` over a full turn shows no
+`MAP_FIXED_NOREPLACE` mappings; the large maps are `PROT_NONE` reservations
+with a NULL hint, which the kernel places. Two things were new:
+
+- **`__cxa_thread_atexit_impl`.** The loader refused the binary with
+  `__cxa_thread_atexit_impl: symbol not found`. It is how C++ registers
+  `thread_local` destructors, and musl has no equivalent. The shim now keeps a
+  per-thread list and drains it from a `pthread_key` destructor, newest first,
+  as glibc does. The main thread's list is not run at `exit()`, which only
+  skips frees at process end.
+- **Emulated TLS.** Termux's clang targets Android and defaults to emutls, so
+  the first build of that shim needed `__emutls_get_address`, which musl does
+  not have. The shim is now built with `-fno-emulated-tls`.
+
+Before this, a failed update also broke the existing install: `install.sh`
+built the shim straight into `lib/` before checking the new binary, so the
+broken shim replaced the working one even though `agy.bin` was untouched. It
+now builds the binary and shim together in a staging directory and moves both
+into place only after the check passes.
 
 ## What the agent can read, and where it goes
 

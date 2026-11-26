@@ -20,8 +20,8 @@ Replacing each csel with `mov Xd, Xm` takes the biased value always.
 
 The cmp/cset are left alone: w15 is read later by the caller.
 
-2. A read into glibc's reserved space below the thread pointer, at
-   [tp - 0x260]. musl's TCB is smaller, so that address is often unmapped and
+2. Reads into glibc's reserved space below the thread pointer, at
+   [tp - 0x260] -- three in agy, one in ripgrep. musl's TCB is smaller, so that address is often unmapped and
    the binary faults before main() -- and whether it does depends on where the
    thread pointer lands relative to its mapping, which is why it tracked the
    length of unrelated paths. The code already branches on that value being
@@ -38,17 +38,17 @@ flags argument, so AT_EACCESS is dropped; for a single-uid app that is the same
 answer.
 
 This does NOT patch TCMalloc's 48-bit virtual-address assumption. On 1.2.x
-the allocator is never reached, so nothing needs it (FINDINGS.md); install.sh
+and 1.5.18 the allocator is never reached, so nothing needs it (FINDINGS.md); install.sh
 runs the result before installing it in case a future release changes that.
 
 Sites are found by opcode pattern, not by hardcoded offsets, so a new release
 that moves the code still patches. Run with --dry-run to see what would change.
 
 Only executable code is searched: the PT_LOAD segments with PF_X, of the
-binary itself and of every ELF embedded in it. Since at least 1.2.7 the binary
-carries two helper executables as data (a ripgrep with the same TCMalloc/Abseil
-code, and a Go webm_encoder that agy extracts to ~/.gemini/antigravity-cli/bin/).
-They sit in the outer binary's RW segment, so a PF_X filter on the outer
+binary itself and of every ELF embedded in it. From at least 1.2.7 through 1.2.10 the
+binary carries two helper executables as data (a ripgrep with the same
+TCMalloc/Abseil code, and a Go webm_encoder that agy extracts to
+~/.gemini/antigravity-cli/bin/); 1.5.18 carries only the ripgrep. They sit in the outer binary's RW segment, so a PF_X filter on the outer
 program headers alone would skip them; each embedded ELF's own program headers
 say where its code is. Alignment is likewise checked per image: in 1.2.8 the
 helpers start at odd file offsets.
@@ -74,11 +74,19 @@ def mov_reg(d, m):
     return 0xAA0003E0 | (m << 16) | d
 
 
-# The TLS read: `mrs x9, TPIDR_EL0; sub x8, x9, #0x260; ldr x8, [x8]`.
-MRS_TPIDR = 0xD53BD049  # mrs x9, tpidr_el0
-SUB_260   = 0xD1098128  # sub x8, x9, #0x260
-LDR_X8_X8 = 0xF9400108  # ldr x8, [x8]
-MOV_X8_XZR = 0xAA1F03E8  # mov x8, xzr
+# The TLS read: `mrs Xt, TPIDR_EL0; sub Xb, Xt, #imm; ldr Xd, [Xb, #off]`
+# with imm - off == 0x260. Registers and the split vary between releases.
+TCB_SLOT = 0x260
+TCB_SUBS = (0x260, 0x1000)       # the sub immediates seen so far (1.2.x, 1.5.x)
+MRS_TPIDR      = 0xD53BD040      # mrs Xt, tpidr_el0
+MRS_TPIDR_MASK = 0xFFFFFFE0
+SUB_IMM        = 0xD1000000      # sub Xd, Xn, #imm12{, lsl #12} (64-bit)
+SUB_IMM_MASK   = 0xFF800000
+LDR_UIMM       = 0xF9400000      # ldr Xt, [Xn, #imm12*8] (64-bit, unsigned offset)
+LDR_UIMM_MASK  = 0xFFC00000
+MOV_XZR        = 0xAA1F03E0      # mov Xd, xzr
+CBZ            = 0xB4000000      # cbz Xt, <label> (64-bit)
+CBZ_MASK       = 0xFF000000
 
 # The faccessat2 wrapper: `mov x5,xzr; mov x6,xzr; movz x0,#439; bl Syscall6`.
 MOV_X5_XZR = 0xAA1F03E5
@@ -161,15 +169,55 @@ def where(image, vaddr):
     return f"[embedded ELF @{image:#x}] {vaddr:#010x}"
 
 
+def tcb_read_at(blob, i):
+    """Decode a TCB read at blob[i], or return None.
+
+    Returns (ldr_offset, ldr_word, dest_reg, patched): `patched` is True when
+    the load has already been replaced by `mov Xd, xzr`.
+    """
+    if i % 4 or i + 16 > len(blob):
+        return None
+    w1, w2, w3, w4 = struct.unpack("<IIII", blob[i:i + 16])
+    # The value must be tested straight away: that cbz is the fallback this
+    # patch relies on, and it rules out unrelated thread-pointer arithmetic.
+    if w4 & CBZ_MASK != CBZ or w4 & 31 != w3 & 31:
+        return None
+    if w1 & MRS_TPIDR_MASK != MRS_TPIDR:
+        return None
+    t = w1 & 31
+    if w2 & SUB_IMM_MASK != SUB_IMM or (w2 >> 5) & 31 != t:
+        return None
+    below = ((w2 >> 10) & 0xFFF) << (12 if w2 & (1 << 22) else 0)
+    b = w2 & 31
+    if w3 & LDR_UIMM_MASK == LDR_UIMM and (w3 >> 5) & 31 == b:
+        if below - ((w3 >> 10) & 0xFFF) * 8 == TCB_SLOT:
+            return i + 8, w3, w3 & 31, False
+    # Already patched: the slot can no longer be checked from the load, so
+    # accept any `mov Xd, xzr` after the same shape of sub.
+    if w3 & ~31 & 0xFFFFFFFF == MOV_XZR and below in TCB_SUBS:
+        return i + 8, w3, w3 & 31, True
+    return None
+
+
 def patch_tcb_read(f, segs, dry):
     """Neutralise a read into glibc's reserved space below the thread pointer.
 
-    The binary reads [tp - 0x260] and branches on whether it is zero:
+    The binary reads [tp - 0x260] and branches on whether it is zero. 1.2.x
+    computes the address in one step:
 
         mrs  x9, TPIDR_EL0
         sub  x8, x9, #0x260
         ldr  x8, [x8]          <- faults under musl
         cbz  x8, <fallback>    <- fallback reads globals instead
+
+    and 1.5.x in two, which lands on the same slot:
+
+        mrs  x8, TPIDR_EL0
+        sub  x9, x8, #0x1, lsl #12
+        ldr  x8, [x9, #0xda0]  <- 0x1000 - 0xda0 = 0x260
+        cbz  x8, <fallback>
+
+    so the match is on the effective offset, not on fixed words.
 
     glibc reserves several hundred bytes below the thread pointer; musl's TCB
     is much smaller, so that address is often unmapped. Whether it faults
@@ -181,39 +229,34 @@ def patch_tcb_read(f, segs, dry):
     unconditionally, which is the correct behaviour when the slot does not
     exist.
     """
-    MRS = struct.pack("<I", MRS_TPIDR)
-    hits = []
+    MRS_BYTES = [struct.pack("<I", MRS_TPIDR | r) for r in range(31)]
+    hits, done = [], 0
     for va, off, blob, image in segs:
-        i = blob.find(MRS)
-        while i != -1:
-            if i % 4 == 0 and i + 12 <= len(blob):
-                b2, c2 = struct.unpack("<II", blob[i + 4:i + 12])
-                if b2 == SUB_260 and c2 == LDR_X8_X8:
-                    hits.append((off + i + 8, va + i + 8, image))
-            i = blob.find(MRS, i + 1)
+        for mrs in MRS_BYTES:
+            i = blob.find(mrs)
+            while i != -1:
+                r = tcb_read_at(blob, i)
+                if r:
+                    lo, word, d, patched = r
+                    if patched:
+                        done += 1
+                    else:
+                        hits.append((off + lo, va + lo, image, word, d))
+                i = blob.find(mrs, i + 1)
 
     if not hits:
-        # Distinguish "already patched" from "moved in a new release" by
-        # looking for the same prologue with the load already neutralised.
-        for va, off, blob, image in segs:
-            i = blob.find(MRS)
-            while i != -1:
-                if i % 4 == 0 and i + 12 <= len(blob):
-                    b2, c2 = struct.unpack("<II", blob[i + 4:i + 12])
-                    if b2 == SUB_260 and c2 == MOV_X8_XZR:
-                        print("  already patched")
-                        return 0
-                i = blob.find(MRS, i + 1)
-        print("  no TCB-offset read found (new release?)")
+        print("  already patched" if done else "  no TCB-offset read found (new release?)")
         return 0
 
-    for foff, vaddr, image in hits:
-        print(f"  {where(image, vaddr)}  ldr x8,[x8] {LDR_X8_X8:#010x}"
-              f" -> mov x8,xzr {MOV_X8_XZR:#010x}")
+    for foff, vaddr, image, word, d in sorted(hits):
+        new = MOV_XZR | d
+        print(f"  {where(image, vaddr)}  ldr x{d},[tp-{TCB_SLOT:#x}] {word:#010x}"
+              f" -> mov x{d},xzr {new:#010x}")
         if not dry:
             f.seek(foff)
-            f.write(struct.pack("<I", MOV_X8_XZR))
+            f.write(struct.pack("<I", new))
     return len(hits)
+
 
 
 def patch_faccessat2(f, segs, dry):

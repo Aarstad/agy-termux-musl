@@ -50,7 +50,7 @@ Run:
 agy models
 ```
 
-Follow the browser prompt to sign in with your Google account. Once authenticated, `agy` will list available models (e.g. Gemini 3.8 Flash, Gemini 3.1 Pro) and is ready for interactive coding sessions.
+Follow the browser prompt to sign in with your Google account. Once authenticated, `agy` will list available models (e.g. Gemini 4 Hydrogen, Gemini 3.8 Flash) and is ready for interactive coding sessions.
 
 ```bash
 # Start an interactive session in your project
@@ -83,7 +83,7 @@ There is nothing to install. `lib/ld-musl-aarch64.so.1` is musl 1.2.6, taken unm
 
 - **Interactive CLI & Full Turn Sessions**: Streaming output, multi-turn reasoning, and local SQLite state persistence.
 - **Built-in Tool Execution**: File reading/writing, workspace search, terminal bash command execution.
-- **Model Selection & Switching**: Seamlessly switch between Gemini 3.8 Flash, Gemini 3.1 Pro, etc.
+- **Model Selection & Switching**: Seamlessly switch between Gemini 4 (Neon, Carbon, Argon, Hydrogen), Gemini 3.8 Flash, Claude, and GPT-OSS models.
 - **Subagents**: Autonomous subagent spawning, task delegation, and lifecycle management.
 - **MCP Servers**: Model Context Protocol servers (e.g. external servers running under `bun` or `node`) called via tool use.
 
@@ -105,7 +105,7 @@ The updater also deletes its own `.old` backups, so don't count on one being the
 ### TCMalloc abort / "Memory mapping failed" on startup
 Historically, Google's bundled TCMalloc allocator was assumed to break on Android's 39-bit virtual address space (`VA39`) because of 48-bit address tags. Upstream issues (#9, #64) and early 1.0.x community builds relied on wallentx's `agy.va39` engine, which binary-patched 40 TCMalloc address-shift instructions.
 
-- **Status in v1.2.7+ / v1.2.8**: **Stock Google binaries do not trigger the TCMalloc abort.** Tracing stock 1.2.8 with `strace` across startup and active multi-turn sessions shows **0 calls to TCMalloc's system allocator** (`MAP_FIXED_NOREPLACE` 1 GB reservations). Active heap allocations are handled by Go's runtime allocator (whose 64MB arena hints the Linux kernel safely relocates).
+- **Status in v1.2.7+ and v1.5.18**: **Stock Google binaries do not trigger the TCMalloc abort.** Tracing stock 1.2.8 with `strace` across startup and active multi-turn sessions shows **0 calls to TCMalloc's system allocator** (`MAP_FIXED_NOREPLACE` 1 GB reservations), and a traced 1.5.18 turn with a shell tool call shows the same. Active heap allocations are handled by Go's runtime allocator (whose 64MB arena hints the Linux kernel safely relocates).
 - **Stress-tested under real memory pressure**: Tested extensively on a confirmed VA39 device (Android 16 aarch64) under continuous low-memory conditions with 1.5–2.4 GB of active system swap. Stock unpatched TCMalloc completed all sessions without a single abort or mapping error.
 - **Installation**: Stock binaries work directly via `patch.py`. `install.sh` still runs the patched binary before installing it, so a future release that reintroduces the abort is refused rather than installed.
 
@@ -122,11 +122,11 @@ Android lacks standard Linux paths like `/etc/resolv.conf` and `/etc/ssl/certs/c
 For the curious: Google distributes `agy` as a glibc-linked dynamic PIE executable. Making it run on Android under musl required solving five distinct hurdles:
 
 1. **glibc to musl Loader & Shim (`shim.c`)**:
-   The ELF interpreter is repointed to the vendored `lib/ld-musl-aarch64.so.1`. A tiny 40-line C shim (`lib/libagyshim.so`) provides missing glibc symbols (`__open`, `__close`, `__read`, `pvalloc`, pthread cancellation stubs).
+   The ELF interpreter is repointed to the vendored `lib/ld-musl-aarch64.so.1`. A small C shim (`lib/libagyshim.so`) provides the eleven glibc symbols musl lacks (`__open`, `__close`, `__read`, `pvalloc`, pthread cancellation stubs, and, since 1.5.x, `__cxa_thread_atexit_impl` for C++ `thread_local` destructors). `install.sh` builds it next to the new binary and installs both only after the new binary has run, so a failed update leaves the working install alone.
 2. **Dynamic Phdr Load-Bias Heuristic (`patch.py`)**:
    The internal binary function `google_find_phdr` miscalculated load biases under non-prelinking loaders due to an unsigned 64-bit comparison against `0xfffffffefffff001`. Replacing 5 conditional selects (`csel`) with unconditional moves (`mov`) fixes the crash at startup (20 bytes patched).
 3. **Thread-Control-Block (TCB) Fallback (`patch.py`)**:
-   Glibc reserves several hundred bytes below the thread pointer (`[tp - 0x260]`). Musl has a smaller TCB, causing segfaults on unmapped memory. Forcing the check to zero routes execution into Google's built-in global fallback path (4 bytes patched).
+   Glibc reserves several hundred bytes below the thread pointer (`[tp - 0x260]`). Musl has a smaller TCB, causing segfaults on unmapped memory. Forcing each of the three reads to zero routes execution into Google's built-in global fallback path (12 bytes patched). 1.5.x computes the same address in two steps (`tp - 0x1000 + 0xda0`), so `patch.py` matches on the effective offset rather than on fixed instruction words.
 4. **seccomp-blocked `faccessat2` (`patch.py`)**:
    Go's `os/exec.LookPath` calls `unix.Eaccess` on any candidate that exists, which issues syscall 439. Android's seccomp filter answers an unknown syscall number with `SIGSYS` rather than `ENOSYS`, so Go never reaches its permission-bit fallback — the CLI dies in `clipboard` package init, before `main()`, from the moment `termux-clipboard-get` is on `$PATH`. The number in the `syscall.faccessat2` wrapper is rewritten to 48, plain `faccessat`, which the filter allows (4 bytes patched).
 5. **Android DNS & TLS Integration (`termux-http-proxy.c`)**:

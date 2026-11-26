@@ -3,13 +3,13 @@
 #
 #   ./install.sh                 fetch and patch the pinned default version
 #                                (agy-update follows the latest release instead)
-#   ./install.sh --version 1.2.7 pin a version
+#   ./install.sh --version 1.5.18 pin a version
 #   ./install.sh --keep-download keep the downloaded tarball
 #   ./install.sh --from-binary F patch F instead of downloading (agy-update and
 #                                the wrapper's self-repair use this)
 #
 # Nothing here redistributes Google's binary: this downloads their published
-# release, applies 56 bytes of patches, and builds a small shim beside it. The
+# release, applies about 60 bytes of patches, and builds a small shim beside it. The
 # musl loader it links against is vendored in lib/ (see lib/README.md).
 #
 # Not "#!/usr/bin/env bash": Android has no /usr/bin/env.
@@ -17,7 +17,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 LIBDIR="$HERE/lib"
-VERSION=1.2.7
+VERSION=1.5.18
 KEEP=0
 FROM_BINARY=""
 
@@ -76,13 +76,14 @@ fi
 
 # --- patch -------------------------------------------------------------------
 # Three fixes -- the google_find_phdr load bias, the glibc TCB read, and the
-# seccomp-blocked faccessat2 -- 14 instructions (56 bytes) in place, file size
-# unchanged. Seven are in agy itself, seven in the two helper ELFs it embeds.
-# See FINDINGS.md, and antigravity-cli#1075 upstream.
+# seccomp-blocked faccessat2 -- in place, file size unchanged. 1.5.18 takes 15
+# instructions (60 bytes): nine in agy itself, six in the ripgrep it embeds.
+# 1.2.x takes 16, the extra one in its embedded webm_encoder. See FINDINGS.md,
+# and antigravity-cli#1075 and #1079 upstream.
 #
-# TCMalloc's 48-bit VA assumption is not patched: on 1.2.x the allocator is
-# never reached (FINDINGS.md), and the verify step below is the safety net if a
-# future release changes that.
+# TCMalloc's 48-bit VA assumption is not patched: on 1.2.x and 1.5.18 the
+# allocator is never reached (FINDINGS.md), and the verify step below is the
+# safety net if a future release changes that.
 say "applying the binary patches"
 # Build the binary and its shim side by side in a staging directory, and move
 # them into place only once the result has been proven to run: overwriting
